@@ -5,42 +5,41 @@ Native Android ship-tracking app built with Kotlin and Jetpack Compose.
 ## Features
 - First-launch fleet profile with multiple saved ships (name + 7-digit IMO).
 - Local persistence of the fleet and selected vessel.
-- AIS Friends latest position, vessel identity, speed, destination, ETA and heading.
-- Last departure port and time from recent port-call records.
+- Pelyr OPEN-AIS vessel search by IMO, latest available position, speed, vessel identity, AIS-reported destination and ETA when supplied.
 - Vessel photo lookup through Wikimedia Commons.
 - OpenStreetMap/Leaflet map with ship marker, coastlines and place labels.
-- Plain-language location report with AIS report age.
+- Plain-language report showing when the position was last reported.
 - Manual refresh and vessel management.
-- User-provided AIS Friends API token; no separate backend server required.
+- User-provided Pelyr API key; no separate backend server required.
 
-## AIS Friends API setup
-1. Create an API token under **Account → Details → API Tokens** at [AIS Friends](https://www.aisfriends.com/).
+## Pelyr OPEN-AIS setup
+1. Create an API key in the [Pelyr dashboard](https://dashboard.pelyr.com/). Ensure the key has the **HTTPS** capability.
 2. Build and install VesselPlotter.
-3. Open the app's **Settings**, paste your API token, and tap **Save token**.
-4. Tap **Test connection** to verify that the token can access the API.
+3. Open the app's **Settings**, paste the Pelyr key, and tap **Save token**.
+4. Tap **Test connection** to search for the selected vessel.
 5. Add a vessel using its name and 7-digit IMO number, or select an existing vessel.
 
-The Android app sends HTTPS requests directly to `https://www.aisfriends.com/api/public/v1` using the `Authorization: Bearer` header. The token is encrypted locally with AES-GCM using a key held in Android Keystore. It is not included in the APK, source code, GitHub repository, or sent to a VesselPlotter server. You can remove it from Settings at any time.
+The Android app sends HTTPS requests directly to `https://api.pelyr.com` using the `Authorization: Bearer` header. It searches `GET /v1/vessels/search?imo=...` and reads the vessel's registry, static AIS data and last available position from the returned result. The token is encrypted locally with AES-GCM using a key held in Android Keystore. It is not included in the APK, source code, GitHub repository, or sent to a VesselPlotter server. You can remove it from Settings at any time.
 
-**Security note:** Direct API access means the token exists on the device. Android Keystore encryption protects the saved token at rest, but a rooted or compromised device may still expose it. Use a dedicated token and revoke it from AIS Friends if the device is lost or compromised. Never share your token or commit it to GitHub.
+**Security note:** Direct API access means the key exists on the device. Android Keystore encryption protects the saved key at rest, but a rooted or compromised device may still expose it. Use a dedicated key and revoke it from Pelyr if the device is lost or compromised. Never share your key or commit it to GitHub.
 
-**API access requirement:** AIS Friends API access is subject to its contributor and station-quality requirements. A valid token alone may not grant API access. See the [AIS Friends API documentation](https://www.aisfriends.com/docs/api/v1) and [Terms of Use](https://www.aisfriends.com/terms-of-use).
-
-## Data and limitations
-- All AIS API requests use HTTPS and API timestamps are UTC.
-- AIS Friends documents a limit of 60 requests per minute for latest-position queries. Avoid repeatedly tapping refresh.
-- The app requests the latest position, recent port calls and destination reports for the selected IMO. Port-call and destination information may be unavailable even when a position is available.
-- The app does not fabricate positions. Missing AIS fields are shown as unavailable.
-- Destination and ETA are AIS-reported information and may be inaccurate or stale. Position reports can be delayed or unavailable outside receiver coverage.
-- Map tiles are provided by OpenStreetMap; keep the visible attribution. Ship photographs are looked up from Wikimedia Commons. Retain image source pages and comply with individual licences before redistributing images.
+## Free-tier limits and data availability
+- Pelyr's Free plan currently allows **2 requests per minute** for vessel/search/track endpoints and **1 request per minute** for the source-attribution directory. Limits are counted per account, not separately for each key.
+- VesselPlotter caches vessel results for 60 seconds and enforces a 35-second minimum interval between vessel API requests. Test connection also uses the vessel-search endpoint and is subject to the same cooldown.
+- The Free plan is for **non-commercial use**. Check Pelyr's current [plans and terms](https://dashboard.pelyr.com/) before using the app for any commercial purpose. The service is best-effort and has no SLA.
+- The app uses the Pelyr vessel search endpoint, which can return a live position or a last-known position from the preceding 30 days. The dashboard report deliberately says “last reported” rather than implying that a possibly old position is current.
+- Destination and ETA are shown only when the vessel's AIS static report includes them. These are vessel-reported values and may be stale or inaccurate.
+- Pelyr's Free API does not provide the same port-call/departure history as the previous AIS Friends integration. Departure port and time are therefore left unavailable rather than guessed.
+- Position and static-data attribution is resolved through Pelyr's `/v1/sources` directory and displayed in the app where supplied by the data licence.
+- AIS data is for information only and is not a navigational aid.
 
 ## Build the Android app
 - Open the repository root in Android Studio with JDK 17.
 - Install Android SDK Platform 36 and sync Gradle.
 - Run the `app` configuration on a device or emulator.
-- On first launch, enter a ship name and its 7-digit IMO number. Then add your AIS Friends token in Settings.
+- On first launch, enter a ship name and its 7-digit IMO number. Then add your Pelyr API key in Settings.
 
-The fleet and encrypted API token are stored locally on the device. Cloud profile sync is not included.
+The fleet and encrypted API key are stored locally on the device. Cloud profile sync is not included.
 
 ## Structure
 - `app/`: Android application.
