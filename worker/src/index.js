@@ -20,15 +20,15 @@ export default {
     };
 
     try {
-      const latestRows = await cachedJson(cache, ctx, "/_latest/" + imo,
+      const latestRows = await cachedJson(cache, ctx, url.origin, "/_latest/" + imo,
         API + "/vessels/latest-position?imo=" + imo, headers, 120);
       const vessel = latestRows.find(row => String(row.imo) === imo) || latestRows[0];
       if (!vessel) return json({ error: "AIS Friends has no position record for IMO " + imo }, 404);
 
       const [portRows, destinationRows] = await Promise.all([
-        cachedJson(cache, ctx, "/_ports/" + imo,
+        cachedJson(cache, ctx, url.origin, "/_ports/" + imo,
           API + "/vessels/port-calls?imo=" + imo, headers, 900).catch(() => []),
-        cachedJson(cache, ctx, "/_destinations/" + imo,
+        cachedJson(cache, ctx, url.origin, "/_destinations/" + imo,
           API + "/vessels/destination-reports?imo=" + imo, headers, 900).catch(() => [])
       ]);
 
@@ -79,8 +79,8 @@ export default {
   }
 };
 
-async function cachedJson(cache, ctx, key, target, headers, ttl) {
-  const cacheKey = new Request("https://vesselplotter-cache.invalid" + key);
+async function cachedJson(cache, ctx, origin, key, target, headers, ttl) {
+  const cacheKey = new Request(origin + key);
   const cached = await cache.match(cacheKey);
   if (cached) return cached.json();
 
