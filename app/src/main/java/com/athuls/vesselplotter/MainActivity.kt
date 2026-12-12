@@ -496,7 +496,7 @@ private object VesselApi {
     }
 
     private fun shipImage(name: String, imo: String): String? = runCatching {
-        val queries = listOf("\\"$name\\" ship", "\\"$name\\" vessel", "$imo ship")
+        val queries = listOf("\"$name\" ship", "\"$name\" vessel", "$imo ship")
         for (query in queries) {
             val url = okhttp3.HttpUrl.Builder().scheme("https").host("commons.wikimedia.org").addPathSegments("w/api.php")
                 .addQueryParameter("action", "query").addQueryParameter("generator", "search")
