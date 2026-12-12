@@ -61,7 +61,7 @@ data class ShipProfile(val name: String, val imo: String)
 data class VesselData(
     val name: String, val imo: String, val category: String, val lat: Double?, val lon: Double?,
     val speed: Double?, val destination: String?, val eta: String?, val positionTs: String?,
-    val imageUrl: String?, val departurePort: String?, val departureTime: String?, val nearby: String?
+    val imageUrl: String?, val departurePort: String?, val departureTime: String?, val nearby: String?, val attribution: String?
 )
 
 class MainActivity : ComponentActivity() {
@@ -262,8 +262,9 @@ private fun DashboardScreen(
                 VesselMap(data.lat, data.lon, data.name)
                 val report = data.positionTs?.let(::timeAgo) ?: "report time unavailable"
                 val place = data.nearby?.let { "near " + it } ?: ("at " + "%.4f".format(data.lat) + ", " + "%.4f".format(data.lon))
-                Text(data.name + " is currently located " + place + ". Position reported " + report + ".", color = Navy, fontSize = 14.sp, lineHeight = 21.sp)
+                Text(data.name + " was last reported " + place + " " + report + ".", color = Navy, fontSize = 14.sp, lineHeight = 21.sp)
                 Text("Position data may be delayed depending on AIS receiver coverage.", color = Color.Gray, fontSize = 11.sp)
+                data.attribution?.let { Text(it, color = Color.Gray, fontSize = 10.sp) }
             } else Card { Text("No AIS position is available for this vessel yet. Check again later.", Modifier.padding(18.dp), color = Color.Gray) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { menu = true }) { Text("Manage vessel") }
@@ -370,6 +371,9 @@ private object VesselApi {
     private val client = OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(30)).build()
     private val cache = mutableMapOf<String, Pair<Long, VesselData>>()
     private var lastRequestAt = 0L
+    private var sourcesFetchedAt = 0L
+    private var sourceAttributions: Map<String, String> = emptyMap()
+    private var activeTokenForSources: String = ""
 
     @Synchronized
     private fun search(token: String, imo: String): JSONObject {
@@ -407,6 +411,7 @@ private object VesselApi {
         cache[cacheKey]?.let { (savedAt, value) ->
             if (now - savedAt < CACHE_MS) return value
         }
+        activeTokenForSources = token.trim()
         val root = search(token, imo)
         val results = root.optJSONArray("results")
             ?: throw IllegalStateException("Pelyr returned an unexpected search response.")
@@ -437,9 +442,37 @@ private object VesselApi {
         val data = VesselData(
             name, registry.optString("imo").takeIf { it.isNotBlank() && it != "null" } ?: imo,
             type, lat, lon, position?.let { number(it, "sog") }, destination, eta,
-            positionTime, shipImage(name), null, null, reversePlace(lat, lon)
+            positionTime, shipImage(name), null, null, reversePlace(lat, lon), resolveAttribution(listOfNotNull(position?.optString("license"), static.optString("license"), registry.optString("license")).filter { it.isNotBlank() && it != "null" })
         )
-        cache[cacheKey] = now to data
+        cache[    @Synchronized
+    private fun resolveAttribution(licenseIds: List<String>): String? {
+        if (licenseIds.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        if (sourceAttributions.isEmpty() || now - sourcesFetchedAt > 24L * 60L * 60L * 1000L) {
+            runCatching {
+                val request = Request.Builder().url("$API/v1/sources")
+                    .header("Authorization", "Bearer " + activeTokenForSources)
+                    .header("Accept", "application/json").get().build()
+                client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val array = JSONObject(response.body?.string().orEmpty()).optJSONArray("sources") ?: JSONArray()
+                        val map = mutableMapOf<String, String>()
+                        for (i in 0 until array.length()) {
+                            val source = array.optJSONObject(i) ?: continue
+                            val line = source.optString("attribution")
+                            if (line.isNotBlank() && line != "null") map[source.optString("id")] = line
+                        }
+                        sourceAttributions = map
+                        sourcesFetchedAt = now
+                    }
+                }
+            }
+        }
+        val lines = licenseIds.distinct().mapNotNull { sourceAttributions[it] }.distinct()
+        return lines.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    }
+
+cacheKey] = now to data
         return data
     }
 
