@@ -21,11 +21,21 @@ export default {
 
     let departure = null;
     try {
-      const callsUrl = new URL(API + "/vessels/" + imo + "/port-calls");
-      callsUrl.searchParams.set("from", "2026-11-24");
-      callsUrl.searchParams.set("to", new Date().toISOString());
-      const callsResponse = await fetch(callsUrl, { headers });
-      if (callsResponse.ok) {
+      const callsKey = new Request(url.origin + "/_port-calls/" + imo);
+      let callsResponse = await cache.match(callsKey);
+      if (!callsResponse) {
+        const callsUrl = new URL(API + "/vessels/" + imo + "/port-calls");
+        callsUrl.searchParams.set("from", "2026-11-24");
+        callsUrl.searchParams.set("to", new Date().toISOString());
+        const upstream = await fetch(callsUrl, { headers });
+        if (upstream.ok) {
+          callsResponse = new Response(await upstream.text(), {
+            headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=21600" }
+          });
+          ctx.waitUntil(cache.put(callsKey, callsResponse.clone()));
+        }
+      }
+      if (callsResponse) {
         const calls = await callsResponse.json();
         const rows = Array.isArray(calls) ? calls : (calls.items || []);
         departure = rows.filter(call => call.departedAt)
