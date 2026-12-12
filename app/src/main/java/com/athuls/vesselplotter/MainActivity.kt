@@ -104,7 +104,7 @@ private fun VesselPlotterApp() {
     fun refresh() {
         val ship = selected ?: return
         if (apiToken.isBlank()) {
-            error = "Add your AIS Friends API token in Settings first."
+            error = "Add your Pelyr API key in Settings first."
             showSettings = true
             return
         }
@@ -143,7 +143,7 @@ private fun VesselPlotterApp() {
                         scope.launch {
                             settingsStatus = try {
                                 withContext(Dispatchers.IO) { VesselApi.testToken(apiToken, selected.imo) }
-                                "Connected successfully to AIS Friends."
+                                "Connected successfully to Pelyr OPEN-AIS."
                             } catch (e: Exception) { e.message ?: "Connection test failed." }
                             finally { testingToken = false }
                         }
@@ -337,12 +337,12 @@ private fun SettingsScreen(
             Text("Settings", fontSize = 23.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(20.dp))
-        Text("AIS Friends connection", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Enter your personal API token. It is encrypted on this device and sent directly to AIS Friends. It is never uploaded to VesselPlotter or GitHub.", color = Color.Gray, fontSize = 13.sp, lineHeight = 19.sp)
+        Text("Pelyr OPEN-AIS connection", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text("Enter your Pelyr HTTPS API key. It is encrypted on this device and sent directly to Pelyr. It is never uploaded to VesselPlotter or GitHub.", color = Color.Gray, fontSize = 13.sp, lineHeight = 19.sp)
         Spacer(Modifier.height(16.dp))
         OutlinedTextField(
             value = value, onValueChange = { value = it },
-            label = { Text("AIS Friends API token") }, placeholder = { Text("Paste API token") },
+            label = { Text("Pelyr API key") }, placeholder = { Text("Paste Pelyr key (pk_…)") },
             singleLine = true, modifier = Modifier.fillMaxWidth(),
             visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = { IconButton(onClick = { visible = !visible }) {
@@ -359,80 +359,92 @@ private fun SettingsScreen(
         }
         status?.let { Text(it, color = if (it.contains("successfully") || it.contains("saved")) Sea else MaterialTheme.colorScheme.error, fontSize = 13.sp) }
         Spacer(Modifier.height(18.dp))
-        Text("Create a token at AIS Friends → Account → Details → API Tokens.", color = Color.Gray, fontSize = 12.sp)
+        Text("Create an HTTPS-capable API key in the Pelyr dashboard: dashboard.pelyr.com", color = Color.Gray, fontSize = 12.sp)
     }
 }
 
 private object VesselApi {
-    private const val API = "https://www.aisfriends.com/api/public/v1"
+    private const val API = "https://api.pelyr.com"
+    private const val CACHE_MS = 60_000L
+    private const val MIN_REQUEST_INTERVAL_MS = 35_000L
     private val client = OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(30)).build()
+    private val cache = mutableMapOf<String, Pair<Long, VesselData>>()
+    private var lastRequestAt = 0L
 
-    fun testToken(token: String, imo: String) {
-        requestJson("/vessels/latest-position?imo=" + imo, token)
-    }
-
-    fun fetch(token: String, imo: String): VesselData {
-        val latest = requestRows("/vessels/latest-position?imo=" + imo, token)
-        val vessel = (0 until latest.length()).mapNotNull { latest.optJSONObject(it) }
-            .firstOrNull { it.optString("imo") == imo } ?: latest.optJSONObject(0)
-            ?: throw IllegalStateException("AIS Friends has no position record for IMO $imo.")
-        val ports = runCatching { requestRows("/vessels/port-calls?imo=" + imo, token) }.getOrDefault(JSONArray())
-        val destinations = runCatching { requestRows("/vessels/destination-reports?imo=" + imo, token) }.getOrDefault(JSONArray())
-        val departure = (0 until ports.length()).mapNotNull { ports.optJSONObject(it) }
-            .filter { it.optString("departure").isNotBlank() && it.optString("departure") != "null" }
-            .maxByOrNull { it.optString("departure") }
-        val dest = destinations.optJSONObject(0)
-        val lat = number(vessel, "latitude")
-        val lon = number(vessel, "longitude")
-        val name = vessel.optString("name").takeIf { it.isNotBlank() && it != "null" }
-            ?: vessel.optString("reported_name").takeIf { it.isNotBlank() && it != "null" } ?: "Unknown vessel"
-        val positionTime = vessel.optString("report_timestamp").takeIf { it.isNotBlank() && it != "null" }
-            ?: vessel.optString("timestamp").takeIf { it.isNotBlank() && it != "null" }
-            ?: vessel.optLong("epoch_timestamp", 0L).takeIf { it > 0 }?.let { Instant.ofEpochSecond(it).toString() }
-        return VesselData(
-            name, vessel.optString("imo", imo),
-            vessel.optString("detailed_type").takeIf { it.isNotBlank() && it != "null" } ?: vessel.optString("type", "Vessel"),
-            lat, lon, number(vessel, "speed_over_ground"),
-            dest?.optString("port_name")?.takeIf { it.isNotBlank() && it != "null" }
-                ?: dest?.optString("reported_destination")?.takeIf { it.isNotBlank() && it != "null" }
-                ?: vessel.optString("destination_port").takeIf { it.isNotBlank() && it != "null" }
-                ?: vessel.optString("ais_destination").takeIf { it.isNotBlank() && it != "null" },
-            dest?.optString("eta")?.takeIf { it.isNotBlank() && it != "null" }
-                ?: vessel.optString("eta").takeIf { it.isNotBlank() && it != "null" },
-            positionTime, shipImage(name),
-            departure?.optString("port_name")?.takeIf { it.isNotBlank() } ?: departure?.optString("locode")?.takeIf { it.isNotBlank() },
-            departure?.optString("departure")?.takeIf { it.isNotBlank() }, reversePlace(lat, lon)
-        )
-    }
-
-    private fun number(o: JSONObject, key: String): Double? =
-        o.optString(key).takeIf { it.isNotBlank() && it != "null" }?.toDoubleOrNull()
-
-    private fun requestRows(path: String, token: String): JSONArray {
-        val body = requestJson(path, token)
-        return when (body) {
-            is JSONArray -> body
-            is JSONObject -> body.optJSONArray("data") ?: body.optJSONArray("items")
-                ?: throw IllegalStateException("AIS Friends returned an unexpected response format.")
-            else -> throw IllegalStateException("AIS Friends returned an unexpected response format.")
+    @Synchronized
+    private fun search(token: String, imo: String): JSONObject {
+        val now = System.currentTimeMillis()
+        val waitMs = MIN_REQUEST_INTERVAL_MS - (now - lastRequestAt)
+        if (waitMs > 0) {
+            throw IllegalStateException("Pelyr free-tier limit: please wait ${(waitMs + 999) / 1000} seconds before the next AIS request.")
         }
-    }
-
-    private fun requestJson(path: String, token: String): Any {
-        val req = Request.Builder().url(API + path).header("Authorization", "Bearer " + token.trim())
+        lastRequestAt = now
+        val url = okhttp3.HttpUrl.Builder().scheme("https").host("api.pelyr.com")
+            .addPathSegments("v1/vessels/search").addQueryParameter("imo", imo).build()
+        val req = Request.Builder().url(url).header("Authorization", "Bearer " + token.trim())
             .header("Accept", "application/json").get().build()
         client.newCall(req).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw IllegalStateException(when (response.code) {
-                401 -> "Invalid AIS Friends API token. Check Settings."
-                403 -> "Token is valid, but this account does not have API access."
+                401 -> "Invalid or revoked Pelyr API key. Check Settings."
+                403 -> "Pelyr denied this request. Check that your key has HTTPS access and that the endpoint is included in your plan."
                 404 -> "No AIS data was found for this vessel."
-                429 -> "AIS Friends rate limit reached. Wait before refreshing."
-                else -> "AIS Friends returned HTTP ${response.code}: ${body.take(160)}"
+                429 -> "Pelyr rate limit reached. Wait before refreshing."
+                else -> "Pelyr returned HTTP ${response.code}: ${body.take(160)}"
             })
-            return if (body.trimStart().startsWith("[")) JSONArray(body) else JSONObject(body)
+            return JSONObject(body)
         }
     }
+
+    fun testToken(token: String, imo: String) {
+        fetch(token, imo)
+    }
+
+    @Synchronized
+    fun fetch(token: String, imo: String): VesselData {
+        val cacheKey = token.trim().hashCode().toString() + ":" + imo
+        val now = System.currentTimeMillis()
+        cache[cacheKey]?.let { (savedAt, value) ->
+            if (now - savedAt < CACHE_MS) return value
+        }
+        val root = search(token, imo)
+        val results = root.optJSONArray("results")
+            ?: throw IllegalStateException("Pelyr returned an unexpected search response.")
+        if (results.length() == 0) throw IllegalStateException("Pelyr has no vessel record for IMO $imo.")
+        val vessel = (0 until results.length()).mapNotNull { results.optJSONObject(it) }
+            .firstOrNull { it.optJSONObject("registry")?.optString("imo") == imo }
+            ?: results.optJSONObject(0)
+            ?: throw IllegalStateException("Pelyr returned no usable vessel record.")
+        val registry = vessel.optJSONObject("registry") ?: JSONObject()
+        val static = vessel.optJSONObject("static") ?: JSONObject()
+        val position = vessel.optJSONObject("position")
+        val lat = position?.let { number(it, "lat") }
+        val lon = position?.let { number(it, "lon") }
+        val name = registry.optString("name").takeIf { it.isNotBlank() && it != "null" }
+            ?: static.optString("name").takeIf { it.isNotBlank() && it != "null" }
+            ?: "Unknown vessel"
+        val typeCode = registry.optInt("type", static.optInt("type", -1))
+        val type = when (typeCode) {
+            30 -> "Fishing"
+            70, 71, 72, 73, 74, 75, 76, 77, 78, 79 -> "Cargo"
+            60, 61, 62, 63, 64, 65, 66, 67, 68, 69 -> "Passenger"
+            80, 81, 82, 83, 84, 85, 86, 87, 88, 89 -> "Tanker"
+            else -> if (typeCode >= 0) "Vessel (type $typeCode)" else "Vessel"
+        }
+        val destination = static.optString("dest").takeIf { it.isNotBlank() && it != "null" }
+        val eta = static.optString("eta").takeIf { it.isNotBlank() && it != "null" }
+        val positionTime = position?.optString("ts")?.takeIf { it.isNotBlank() && it != "null" }
+        val data = VesselData(
+            name, registry.optString("imo").takeIf { it.isNotBlank() && it != "null" } ?: imo,
+            type, lat, lon, position?.let { number(it, "sog") }, destination, eta,
+            positionTime, shipImage(name), null, null, reversePlace(lat, lon)
+        )
+        cache[cacheKey] = now to data
+        return data
+    }
+
+    private fun number(o: JSONObject, key: String): Double? =
+        if (o.isNull(key)) null else o.optString(key).toDoubleOrNull()
 
     private fun shipImage(name: String): String? = runCatching {
         val url = okhttp3.HttpUrl.Builder().scheme("https").host("commons.wikimedia.org")
@@ -467,6 +479,7 @@ private object VesselApi {
         }.getOrNull()
     }
 }
+
 private fun parseAisTime(value: String): Instant = runCatching { Instant.parse(value) }.getOrElse {
     java.time.LocalDateTime.parse(value, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
         .atZone(ZoneId.of("UTC")).toInstant()
@@ -489,8 +502,8 @@ private fun timeAgo(value: String): String = runCatching {
 
 private object SecureTokenStore {
     private const val PREFS = "vesselplotter_secure"
-    private const val TOKEN_KEY = "aisfriends_token"
-    private const val KEY_ALIAS = "vesselplotter_ais_token_key"
+    private const val TOKEN_KEY = "pelyr_token"
+    private const val KEY_ALIAS = "vesselplotter_pelyr_token_key"
 
     fun get(context: Context): String? {
         val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(TOKEN_KEY, null) ?: return null
