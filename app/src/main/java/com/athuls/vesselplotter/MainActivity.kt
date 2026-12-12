@@ -2,6 +2,14 @@ package com.athuls.vesselplotter
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -17,6 +25,8 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.DirectionsBoat
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,6 +35,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -73,7 +85,9 @@ private fun VesselPlotterApp() {
         }
     }
     var selectedImo by remember { mutableStateOf(prefs.getString("selected_imo", null)) }
-    var endpoint by remember { mutableStateOf(prefs.getString("api_url", "").orEmpty()) }
+    var apiToken by remember { mutableStateOf(SecureTokenStore.get(context).orEmpty()) }
+    var settingsStatus by remember { mutableStateOf<String?>(null) }
+    var testingToken by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var addingShip by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf<VesselData?>(null) }
@@ -89,15 +103,16 @@ private fun VesselPlotterApp() {
     }
     fun refresh() {
         val ship = selected ?: return
-        if (endpoint.isBlank()) {
-            error = "Connect the AIS service first. Add your Worker URL in Settings."
+        if (apiToken.isBlank()) {
+            error = "Add your AIS Friends API token in Settings first."
+            showSettings = true
             return
         }
         loading = true
         error = null
         scope.launch {
             try {
-                data = withContext(Dispatchers.IO) { VesselApi.fetch(endpoint, ship.imo) }
+                data = withContext(Dispatchers.IO) { VesselApi.fetch(apiToken, ship.imo) }
             } catch (e: Exception) {
                 error = e.message ?: "Unable to load vessel data."
             } finally { loading = false }
@@ -106,7 +121,36 @@ private fun VesselPlotterApp() {
 
     MaterialTheme(colorScheme = lightColorScheme(primary = Sea, secondary = Navy, background = Pale, surface = Color.White)) {
         when {
-            showSettings -> SettingsScreen(endpoint, { endpoint = it; prefs.edit().putString("api_url", it.trim().trimEnd('/')).apply() }, { showSettings = false })
+            showSettings -> SettingsScreen(
+                token = apiToken, status = settingsStatus, testing = testingToken,
+                onSave = { value ->
+                    apiToken = value.trim()
+                    SecureTokenStore.save(context, apiToken)
+                    settingsStatus = "Token saved securely on this device."
+                },
+                onRemove = {
+                    SecureTokenStore.clear(context)
+                    apiToken = ""
+                    settingsStatus = "API token removed."
+                    data = null
+                },
+                onTest = {
+                    if (apiToken.isBlank()) settingsStatus = "Save a token first."
+                    else if (selected == null) settingsStatus = "Add a vessel before testing."
+                    else {
+                        testingToken = true
+                        settingsStatus = null
+                        scope.launch {
+                            settingsStatus = try {
+                                withContext(Dispatchers.IO) { VesselApi.testToken(apiToken, selected.imo) }
+                                "Connected successfully to AIS Friends."
+                            } catch (e: Exception) { e.message ?: "Connection test failed." }
+                            finally { testingToken = false }
+                        }
+                    }
+                },
+                onBack = { showSettings = false }
+            )
             ships.isEmpty() || addingShip -> ProfileScreen(
                 title = if (ships.isEmpty()) "Create your fleet" else "Add a vessel",
                 onSave = { name, imo ->
@@ -119,7 +163,7 @@ private fun VesselPlotterApp() {
                 onCancel = if (ships.isNotEmpty()) ({ addingShip = false }) else null
             )
             else -> {
-                LaunchedEffect(selectedImo, endpoint) { refresh() }
+                LaunchedEffect(selectedImo, apiToken) { refresh() }
                 DashboardScreen(
                     ships, selected, data, loading, error,
                     onSelect = { selectedImo = it; prefs.edit().putString("selected_imo", it).apply(); data = null },
@@ -281,57 +325,159 @@ private fun VesselMap(lat: Double, lon: Double, shipName: String) {
 }
 
 @Composable
-private fun SettingsScreen(endpoint: String, onEndpoint: (String) -> Unit, onBack: () -> Unit) {
-    var value by remember(endpoint) { mutableStateOf(endpoint) }
-    Column(Modifier.fillMaxSize().background(Pale).padding(20.dp)) {
+private fun SettingsScreen(
+    token: String, status: String?, testing: Boolean,
+    onSave: (String) -> Unit, onRemove: () -> Unit, onTest: () -> Unit, onBack: () -> Unit
+) {
+    var value by remember(token) { mutableStateOf(token) }
+    var visible by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().background(Pale).verticalScroll(rememberScrollState()).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }
             Text("Settings", fontSize = 23.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(20.dp))
-        Text("AIS service connection", fontWeight = FontWeight.Bold)
-        Text("Paste your deployed VesselPlotter Worker URL. The AIS provider key stays on the server.", color = Color.Gray, fontSize = 13.sp)
+        Text("AIS Friends connection", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text("Enter your personal API token. It is encrypted on this device and sent directly to AIS Friends. It is never uploaded to VesselPlotter or GitHub.", color = Color.Gray, fontSize = 13.sp, lineHeight = 19.sp)
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(
+            value = value, onValueChange = { value = it },
+            label = { Text("AIS Friends API token") }, placeholder = { Text("Paste API token") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { IconButton(onClick = { visible = !visible }) {
+                Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, if (visible) "Hide token" else "Show token")
+            } }
+        )
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(value, { value = it }, label = { Text("Worker URL") }, placeholder = { Text("https://your-worker.workers.dev") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = { onEndpoint(value.trim().trimEnd('/')); onBack() }, modifier = Modifier.fillMaxWidth()) { Text("Save connection") }
+        Button(onClick = { onSave(value) }, enabled = value.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Save token") }
+        OutlinedButton(onClick = onTest, enabled = token.isNotBlank() && !testing, modifier = Modifier.fillMaxWidth()) {
+            if (testing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Test connection")
+        }
+        if (token.isNotBlank()) TextButton(onClick = { value = ""; onRemove() }, modifier = Modifier.align(Alignment.End)) {
+            Text("Remove saved token", color = MaterialTheme.colorScheme.error)
+        }
+        status?.let { Text(it, color = if (it.contains("successfully") || it.contains("saved")) Sea else MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+        Spacer(Modifier.height(18.dp))
+        Text("Create a token at AIS Friends → Account → Details → API Tokens.", color = Color.Gray, fontSize = 12.sp)
     }
 }
 
 private object VesselApi {
-    private val client = OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(25)).build()
-    fun fetch(base: String, imo: String): VesselData {
-        val request = Request.Builder().url(base.trimEnd('/') + "/vessel/" + imo).get().build()
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw IllegalStateException("AIS service returned HTTP " + response.code + ": " + body.take(180))
-            val root = JSONObject(body)
-            val v = root.getJSONObject("vessel")
-            val departure = root.optJSONObject("departure")
-            return VesselData(
-                name = v.optString("name", "Unknown vessel"), imo = v.optString("imo", imo),
-                category = v.optString("category", "Vessel"),
-                lat = if (v.isNull("lat")) null else v.optDouble("lat"),
-                lon = if (v.isNull("lon")) null else v.optDouble("lon"),
-                speed = if (v.isNull("sog")) null else v.optDouble("sog"),
-                destination = v.optString("destination").takeIf { it.isNotBlank() && it != "null" },
-                eta = v.optString("eta").takeIf { it.isNotBlank() && it != "null" },
-                positionTs = v.optString("positionTs").takeIf { it.isNotBlank() && it != "null" },
-                imageUrl = root.optString("imageUrl").takeIf { it.startsWith("https://") },
-                departurePort = departure?.optString("portName")?.takeIf { it.isNotBlank() },
-                departureTime = departure?.optString("departedAt")?.takeIf { it.isNotBlank() && it != "null" },
-                nearby = root.optString("nearby").takeIf { it.isNotBlank() && it != "null" }
-            )
+    private const val API = "https://www.aisfriends.com/api/public/v1"
+    private val client = OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(30)).build()
+
+    fun testToken(token: String, imo: String) {
+        requestJson("/vessels/latest-position?imo=" + imo, token)
+    }
+
+    fun fetch(token: String, imo: String): VesselData {
+        val latest = requestRows("/vessels/latest-position?imo=" + imo, token)
+        val vessel = (0 until latest.length()).mapNotNull { latest.optJSONObject(it) }
+            .firstOrNull { it.optString("imo") == imo } ?: latest.optJSONObject(0)
+            ?: throw IllegalStateException("AIS Friends has no position record for IMO $imo.")
+        val ports = runCatching { requestRows("/vessels/port-calls?imo=" + imo, token) }.getOrDefault(JSONArray())
+        val destinations = runCatching { requestRows("/vessels/destination-reports?imo=" + imo, token) }.getOrDefault(JSONArray())
+        val departure = (0 until ports.length()).mapNotNull { ports.optJSONObject(it) }
+            .filter { it.optString("departure").isNotBlank() && it.optString("departure") != "null" }
+            .maxByOrNull { it.optString("departure") }
+        val dest = destinations.optJSONObject(0)
+        val lat = number(vessel, "latitude")
+        val lon = number(vessel, "longitude")
+        val name = vessel.optString("name").takeIf { it.isNotBlank() && it != "null" }
+            ?: vessel.optString("reported_name").takeIf { it.isNotBlank() && it != "null" } ?: "Unknown vessel"
+        val positionTime = vessel.optString("report_timestamp").takeIf { it.isNotBlank() && it != "null" }
+            ?: vessel.optString("timestamp").takeIf { it.isNotBlank() && it != "null" }
+            ?: vessel.optLong("epoch_timestamp", 0L).takeIf { it > 0 }?.let { Instant.ofEpochSecond(it).toString() }
+        return VesselData(
+            name, vessel.optString("imo", imo),
+            vessel.optString("detailed_type").takeIf { it.isNotBlank() && it != "null" } ?: vessel.optString("type", "Vessel"),
+            lat, lon, number(vessel, "speed_over_ground"),
+            dest?.optString("port_name")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: dest?.optString("reported_destination")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: vessel.optString("destination_port").takeIf { it.isNotBlank() && it != "null" }
+                ?: vessel.optString("ais_destination").takeIf { it.isNotBlank() && it != "null" },
+            dest?.optString("eta")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: vessel.optString("eta").takeIf { it.isNotBlank() && it != "null" },
+            positionTime, shipImage(name),
+            departure?.optString("port_name")?.takeIf { it.isNotBlank() } ?: departure?.optString("locode")?.takeIf { it.isNotBlank() },
+            departure?.optString("departure")?.takeIf { it.isNotBlank() }, reversePlace(lat, lon)
+        )
+    }
+
+    private fun number(o: JSONObject, key: String): Double? =
+        o.optString(key).takeIf { it.isNotBlank() && it != "null" }?.toDoubleOrNull()
+
+    private fun requestRows(path: String, token: String): JSONArray {
+        val body = requestJson(path, token)
+        return when (body) {
+            is JSONArray -> body
+            is JSONObject -> body.optJSONArray("data") ?: body.optJSONArray("items")
+                ?: throw IllegalStateException("AIS Friends returned an unexpected response format.")
+            else -> throw IllegalStateException("AIS Friends returned an unexpected response format.")
         }
     }
+
+    private fun requestJson(path: String, token: String): Any {
+        val req = Request.Builder().url(API + path).header("Authorization", "Bearer " + token.trim())
+            .header("Accept", "application/json").get().build()
+        client.newCall(req).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw IllegalStateException(when (response.code) {
+                401 -> "Invalid AIS Friends API token. Check Settings."
+                403 -> "Token is valid, but this account does not have API access."
+                404 -> "No AIS data was found for this vessel."
+                429 -> "AIS Friends rate limit reached. Wait before refreshing."
+                else -> "AIS Friends returned HTTP ${response.code}: ${body.take(160)}"
+            })
+            return if (body.trimStart().startsWith("[")) JSONArray(body) else JSONObject(body)
+        }
+    }
+
+    private fun shipImage(name: String): String? = runCatching {
+        val url = okhttp3.HttpUrl.Builder().scheme("https").host("commons.wikimedia.org")
+            .addPathSegments("w/api.php").addQueryParameter("action", "query").addQueryParameter("generator", "search")
+            .addQueryParameter("gsrsearch", "\"$name\" ship").addQueryParameter("gsrnamespace", "6")
+            .addQueryParameter("gsrlimit", "1").addQueryParameter("prop", "imageinfo")
+            .addQueryParameter("iiprop", "url").addQueryParameter("iiurlwidth", "1200")
+            .addQueryParameter("format", "json").build()
+        val req = Request.Builder().url(url).header("User-Agent", "VesselPlotter/1.0").build()
+        client.newCall(req).execute().use { r ->
+            val pages = JSONObject(r.body?.string().orEmpty()).optJSONObject("query")?.optJSONObject("pages") ?: return null
+            val page = pages.keys().asSequence().mapNotNull { pages.optJSONObject(it) }.firstOrNull() ?: return null
+            val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: return null
+            info.optString("thumburl").takeIf { it.startsWith("https://") } ?: info.optString("url").takeIf { it.startsWith("https://") }
+        }
+    }.getOrNull()
+
+    private fun reversePlace(lat: Double?, lon: Double?): String? {
+        if (lat == null || lon == null) return null
+        return runCatching {
+            val url = okhttp3.HttpUrl.Builder().scheme("https").host("nominatim.openstreetmap.org").addPathSegment("reverse")
+                .addQueryParameter("format", "jsonv2").addQueryParameter("lat", lat.toString())
+                .addQueryParameter("lon", lon.toString()).addQueryParameter("zoom", "5").build()
+            val req = Request.Builder().url(url).header("User-Agent", "VesselPlotter/1.0").build()
+            client.newCall(req).execute().use { r ->
+                val root = JSONObject(r.body?.string().orEmpty())
+                val address = root.optJSONObject("address") ?: return null
+                listOf("island", "sea", "ocean", "state", "country").firstNotNullOfOrNull { k ->
+                    address.optString(k).takeIf { it.isNotBlank() && it != "null" }
+                } ?: root.optString("name").takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+}
+private fun parseAisTime(value: String): Instant = runCatching { Instant.parse(value) }.getOrElse {
+    java.time.LocalDateTime.parse(value, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+        .atZone(ZoneId.of("UTC")).toInstant()
 }
 
 private fun formatDate(value: String): String = runCatching {
-    Instant.parse(value).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd MMM · HH:mm"))
+    parseAisTime(value).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd MMM · HH:mm"))
 }.getOrDefault(value)
 
 private fun timeAgo(value: String): String = runCatching {
-    val mins = Duration.between(Instant.parse(value), Instant.now()).toMinutes().coerceAtLeast(0)
+    val mins = Duration.between(parseAisTime(value), Instant.now()).toMinutes().coerceAtLeast(0)
     when {
         mins < 1 -> "just now"
         mins < 60 -> mins.toString() + " minutes ago"
@@ -339,3 +485,43 @@ private fun timeAgo(value: String): String = runCatching {
         else -> (mins / 1440).toString() + " days ago"
     }
 }.getOrDefault(value)
+
+
+private object SecureTokenStore {
+    private const val PREFS = "vesselplotter_secure"
+    private const val TOKEN_KEY = "aisfriends_token"
+    private const val KEY_ALIAS = "vesselplotter_ais_token_key"
+
+    fun get(context: Context): String? {
+        val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(TOKEN_KEY, null) ?: return null
+        return runCatching {
+            val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getKey(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+            String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun save(context: Context, token: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getKey())
+        val bytes = cipher.iv + cipher.doFinal(token.toByteArray(Charsets.UTF_8))
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(TOKEN_KEY, Base64.encodeToString(bytes, Base64.NO_WRAP)).apply()
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN_KEY).apply()
+        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(KEY_ALIAS) } }
+    }
+
+    private fun getKey(): java.security.Key {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        store.getKey(KEY_ALIAS, null)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).build())
+        return generator.generateKey()
+    }
+}
