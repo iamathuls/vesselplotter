@@ -1,4 +1,4 @@
-const API = "https://wingo-marine.com/api/public/v1";
+const API = "https://www.aisfriends.com/api/public/v1";
 
 export default {
   async fetch(request, env, ctx) {
@@ -6,53 +6,100 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors() });
     const match = url.pathname.match(/^\/vessel\/(\d{7})$/);
     if (request.method !== "GET" || !match) return json({ error: "Use GET /vessel/{7-digit-IMO}" }, 404);
-    if (!env.AIS_API_KEY) return json({ error: "Server AIS_API_KEY secret is not configured." }, 503);
+    if (!env.AISFRIENDS_TOKEN) return json({ error: "Cloudflare secret AISFRIENDS_TOKEN is not configured." }, 503);
 
     const imo = match[1];
     const cache = caches.default;
-    const cacheKey = new Request(url.toString(), request);
+    const cacheKey = new Request(url.origin + "/_vessel/" + imo);
     const cached = await cache.match(cacheKey);
     if (cached) return cached;
 
-    const headers = { "X-API-Key": env.AIS_API_KEY, "Accept": "application/json" };
-    const detailResponse = await fetch(API + "/vessels/" + imo, { headers });
-    if (!detailResponse.ok) return json({ error: "AIS provider returned HTTP " + detailResponse.status }, detailResponse.status);
-    const vessel = await detailResponse.json();
+    const headers = {
+      Authorization: "Bearer " + env.AISFRIENDS_TOKEN,
+      Accept: "application/json"
+    };
 
-    let departure = null;
     try {
-      const callsKey = new Request(url.origin + "/_port-calls/" + imo);
-      let callsResponse = await cache.match(callsKey);
-      if (!callsResponse) {
-        const callsUrl = new URL(API + "/vessels/" + imo + "/port-calls");
-        callsUrl.searchParams.set("from", "2026-11-24");
-        callsUrl.searchParams.set("to", new Date().toISOString());
-        const upstream = await fetch(callsUrl, { headers });
-        if (upstream.ok) {
-          callsResponse = new Response(await upstream.text(), {
-            headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=21600" }
-          });
-          ctx.waitUntil(cache.put(callsKey, callsResponse.clone()));
-        }
-      }
-      if (callsResponse) {
-        const calls = await callsResponse.json();
-        const rows = Array.isArray(calls) ? calls : (calls.items || []);
-        departure = rows.filter(call => call.departedAt)
-          .sort((a, b) => Date.parse(b.departedAt) - Date.parse(a.departedAt))[0] || null;
-      }
-    } catch (_) { /* Departure data is optional. */ }
+      const latestRows = await cachedJson(cache, ctx, "/_latest/" + imo,
+        API + "/vessels/latest-position?imo=" + imo, headers, 120);
+      const vessel = latestRows.find(row => String(row.imo) === imo) || latestRows[0];
+      if (!vessel) return json({ error: "AIS Friends has no position record for IMO " + imo }, 404);
 
-    const [imageUrl, nearby] = await Promise.all([
-      findShipImage(vessel.name),
-      reversePlace(vessel.lat, vessel.lon)
-    ]);
-    const result = json({ vessel, departure, imageUrl, nearby });
-    result.headers.set("Cache-Control", "public, max-age=180");
-    ctx.waitUntil(cache.put(cacheKey, result.clone()));
-    return result;
+      const [portRows, destinationRows] = await Promise.all([
+        cachedJson(cache, ctx, "/_ports/" + imo,
+          API + "/vessels/port-calls?imo=" + imo, headers, 900).catch(() => []),
+        cachedJson(cache, ctx, "/_destinations/" + imo,
+          API + "/vessels/destination-reports?imo=" + imo, headers, 900).catch(() => [])
+      ]);
+
+      const departure = portRows
+        .filter(row => row.departure)
+        .sort((a, b) => Date.parse(b.departure) - Date.parse(a.departure))[0] || null;
+      const destinationReport = destinationRows[0] || null;
+
+      const lat = numberOrNull(vessel.latitude);
+      const lon = numberOrNull(vessel.longitude);
+      const name = vessel.name || vessel.reported_name || vessel.vessel_name || "Unknown vessel";
+      const destination = destinationReport?.port_name ||
+        destinationReport?.reported_destination || vessel.destination_port ||
+        vessel.ais_destination || null;
+      const eta = destinationReport?.eta || vessel.eta || null;
+      const [imageUrl, nearby] = await Promise.all([
+        findShipImage(name),
+        reversePlace(lat, lon)
+      ]);
+
+      const result = json({
+        vessel: {
+          name,
+          imo: String(vessel.imo || imo),
+          category: vessel.detailed_type || vessel.type || "Vessel",
+          lat,
+          lon,
+          sog: numberOrNull(vessel.speed_over_ground),
+          destination,
+          eta,
+          positionTs: vessel.report_timestamp || (vessel.epoch_timestamp ? new Date(Number(vessel.epoch_timestamp) * 1000).toISOString() : null),
+          heading: numberOrNull(vessel.true_heading) ?? numberOrNull(vessel.course_over_ground),
+          aisDestination: vessel.ais_destination || null
+        },
+        departure: departure ? {
+          portName: departure.port_name || departure.locode || "Unknown port",
+          departedAt: departure.departure
+        } : null,
+        imageUrl,
+        nearby
+      });
+      result.headers.set("Cache-Control", "public, max-age=120");
+      ctx.waitUntil(cache.put(cacheKey, result.clone()));
+      return result;
+    } catch (error) {
+      return json({ error: "AIS Friends request failed: " + String(error.message || error).slice(0, 180) }, 502);
+    }
   }
 };
+
+async function cachedJson(cache, ctx, key, target, headers, ttl) {
+  const cacheKey = new Request("https://vesselplotter-cache.invalid" + key);
+  const cached = await cache.match(cacheKey);
+  if (cached) return cached.json();
+
+  const response = await fetch(target, { headers });
+  if (!response.ok) throw new Error("AIS Friends returned HTTP " + response.status + " for " + new URL(target).pathname);
+  const data = await response.json();
+  const rows = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : (Array.isArray(data.items) ? data.items : []));
+  const stored = new Response(JSON.stringify(rows), {
+    headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=" + ttl }
+  });
+  ctx.waitUntil(cache.put(cacheKey, stored.clone()));
+  return rows;
+}
+
+function numberOrNull(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
 
 async function findShipImage(name) {
   if (!name) return null;
