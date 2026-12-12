@@ -4,7 +4,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { headers: cors() });
-    const match = url.pathname.match(/^\\/vessel\\/(\\d{7})$/);
+    const match = url.pathname.match(/^\/vessel\/(\d{7})$/);
     if (request.method !== "GET" || !match) return json({ error: "Use GET /vessel/{7-digit-IMO}" }, 404);
     if (!env.AIS_API_KEY) return json({ error: "Server AIS_API_KEY secret is not configured." }, 503);
 
