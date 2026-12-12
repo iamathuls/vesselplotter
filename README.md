@@ -5,44 +5,42 @@ Native Android ship-tracking app built with Kotlin and Jetpack Compose.
 ## Features
 - First-launch fleet profile with multiple saved ships (name + 7-digit IMO).
 - Local persistence of the fleet and selected vessel.
-- Vessel photo lookup through Wikimedia Commons.
-- AIS identity, latest position, speed, destination, ETA and heading from AIS Friends.
+- AIS Friends latest position, vessel identity, speed, destination, ETA and heading.
 - Last departure port and time from recent port-call records.
+- Vessel photo lookup through Wikimedia Commons.
 - OpenStreetMap/Leaflet map with ship marker, coastlines and place labels.
 - Plain-language location report with AIS report age.
 - Manual refresh and vessel management.
+- User-provided AIS Friends API token; no separate backend server required.
 
-## Data provider and limitations
-The included Cloudflare Worker connects to the AIS Friends public API. AIS Friends provides latest vessel positions, historical tracks, recent port calls and destination reports. All API requests use HTTPS and a Bearer token. API timestamps are UTC.
+## AIS Friends API setup
+1. Create an API token under **Account → Details → API Tokens** at [AIS Friends](https://www.aisfriends.com/).
+2. Build and install VesselPlotter.
+3. Open the app's **Settings**, paste your API token, and tap **Save token**.
+4. Tap **Test connection** to verify that the token can access the API.
+5. Add a vessel using its name and 7-digit IMO number, or select an existing vessel.
 
-AIS Friends documents endpoint-specific rate limits. VesselPlotter caches latest position responses for two minutes and port-call/destination responses for fifteen minutes to reduce requests. Provider coverage, freshness and account eligibility depend on AIS Friends station coverage and service requirements.
+The Android app sends HTTPS requests directly to `https://www.aisfriends.com/api/public/v1` using the `Authorization: Bearer` header. The token is encrypted locally with AES-GCM using a key held in Android Keystore. It is not included in the APK, source code, GitHub repository, or sent to a VesselPlotter server. You can remove it from Settings at any time.
 
-The app never fabricates positions. Missing AIS fields are shown as unavailable. Destination and ETA are AIS-reported information and may be inaccurate or stale. Position reports can be delayed or unavailable outside receiver coverage.
+**Security note:** Direct API access means the token exists on the device. Android Keystore encryption protects the saved token at rest, but a rooted or compromised device may still expose it. Use a dedicated token and revoke it from AIS Friends if the device is lost or compromised. Never share your token or commit it to GitHub.
 
-## Setup
-### Deploy the AIS backend
-1. Generate an API token under **Account → Details → API Tokens** at https://www.aisfriends.com/.
-2. Install Wrangler: `npm install -g wrangler`.
-3. In a terminal, enter the `worker` folder and run `wrangler login`.
-4. Add your token as a Cloudflare secret: `wrangler secret put AISFRIENDS_TOKEN`.
-5. Paste the token when Wrangler prompts you. Do not put it in source code, app settings, or GitHub.
-6. Deploy: `wrangler deploy`.
-7. Copy the deployed Worker URL, for example `https://vesselplotter-api.<your-account>.workers.dev`.
+**API access requirement:** AIS Friends API access is subject to its contributor and station-quality requirements. A valid token alone may not grant API access. See the [AIS Friends API documentation](https://www.aisfriends.com/docs/api/v1) and [Terms of Use](https://www.aisfriends.com/terms-of-use).
 
-The Worker exposes `GET /vessel/{IMO}`. The Android app calls only this Worker; the AIS Friends token stays server-side. The Worker is intended for personal use. Before public release, add Cloudflare Access or another authentication and rate-limit layer to protect your API quota.
+## Data and limitations
+- All AIS API requests use HTTPS and API timestamps are UTC.
+- AIS Friends documents a limit of 60 requests per minute for latest-position queries. Avoid repeatedly tapping refresh.
+- The app requests the latest position, recent port calls and destination reports for the selected IMO. Port-call and destination information may be unavailable even when a position is available.
+- The app does not fabricate positions. Missing AIS fields are shown as unavailable.
+- Destination and ETA are AIS-reported information and may be inaccurate or stale. Position reports can be delayed or unavailable outside receiver coverage.
+- Map tiles are provided by OpenStreetMap; keep the visible attribution. Ship photographs are looked up from Wikimedia Commons. Retain image source pages and comply with individual licences before redistributing images.
 
-### Build the Android app
+## Build the Android app
 - Open the repository root in Android Studio with JDK 17.
 - Install Android SDK Platform 36 and sync Gradle.
 - Run the `app` configuration on a device or emulator.
-- On first launch, enter a ship name and its 7-digit IMO number.
-- Open Settings and paste the deployed Worker URL.
+- On first launch, enter a ship name and its 7-digit IMO number. Then add your AIS Friends token in Settings.
 
-The fleet is stored locally on the device. Cloud profile sync is not included in this first version.
-
-## Map and image attribution
-The map uses Leaflet and OpenStreetMap tiles; keep the visible OpenStreetMap attribution. Ship photographs are looked up from Wikimedia Commons. Retain each image source page and comply with its individual licence before redistributing images in a public release.
+The fleet and encrypted API token are stored locally on the device. Cloud profile sync is not included.
 
 ## Structure
 - `app/`: Android application.
-- `worker/`: Cloudflare Worker proxy; AIS Friends token is a Cloudflare secret.
