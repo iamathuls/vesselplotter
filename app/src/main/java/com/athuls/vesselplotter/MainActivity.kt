@@ -32,6 +32,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -232,7 +233,7 @@ private fun DashboardScreen(
             Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
                 Column {
                     Box(Modifier.fillMaxWidth().height(190.dp).background(Brush.linearGradient(listOf(Color(0xFF16475B), Navy)))) {
-                        if (!data?.imageUrl.isNullOrBlank()) AsyncImage(model = data?.imageUrl, contentDescription = "Ship photograph", modifier = Modifier.fillMaxSize())
+                        if (!data?.imageUrl.isNullOrBlank()) AsyncImage(model = data?.imageUrl, contentDescription = "Ship photograph", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         else Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.DirectionsBoat, null, tint = Color(0xFFB9D6DF), modifier = Modifier.size(72.dp))
                             Text("VESSEL IMAGE", color = Color(0xFFB9D6DF), letterSpacing = 2.sp, fontSize = 11.sp)
@@ -304,27 +305,46 @@ private fun VesselMap(lat: Double, lon: Double, shipName: String) {
         """
         <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">
         <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-        <style>html,body,#map{height:100%;margin:0;background:#d8e7e8}.leaflet-control-attribution{font-size:9px}</style></head>
+        <style>html,body,#map{width:100%;height:100%;margin:0;padding:0;background:#d8e7e8}.leaflet-control-attribution{font-size:9px}</style></head>
         <body><div id="map"></div><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
         <script>
-        const map=L.map('map').setView([@LAT@,@LON@],6);
+        const lat=@LAT@, lon=@LON@;
+        const map=L.map('map',{zoomControl:true,scrollWheelZoom:false}).setView([lat,lon],6);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap contributors'}).addTo(map);
         const ship=L.divIcon({className:'',html:'<div style="background:#0e6070;border:3px solid white;border-radius:50%;width:18px;height:18px;box-shadow:0 1px 8px #345"></div>',iconSize:[24,24],iconAnchor:[12,12]});
-        L.marker([@LAT@,@LON@],{icon:ship}).addTo(map).bindPopup('@SHIP@');
-        L.circle([@LAT@,@LON@],{radius:3000,color:'#0e6070',fillOpacity:.08}).addTo(map);
+        L.marker([lat,lon],{icon:ship}).addTo(map).bindPopup(@SHIP@).openPopup();
+        L.circle([lat,lon],{radius:3000,color:'#0e6070',fillOpacity:.08}).addTo(map);
+        setTimeout(()=>map.invalidateSize(),300);
         </script></body></html>
-        """.trimIndent().replace("@LAT@", lat.toString()).replace("@LON@", lon.toString()).replace("@SHIP@", shipName.replace("'", ""))
+        """.trimIndent().replace("@LAT@", lat.toString()).replace("@LON@", lon.toString())
+            .replace("@SHIP@", JSONObject.quote(shipName))
     }
     Card(shape = RoundedCornerShape(18.dp)) {
-        AndroidView(factory = { ctx -> WebView(ctx).apply {
-            webViewClient = WebViewClient()
-            settings.javaScriptEnabled = true
-            loadDataWithBaseURL("https://www.openstreetmap.org", html, "text/html", "UTF-8", null)
-        } }, update = { it.loadDataWithBaseURL("https://www.openstreetmap.org", html, "text/html", "UTF-8", null) },
-            modifier = Modifier.fillMaxWidth().height(250.dp))
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    tag = html
+                    setBackgroundColor(android.graphics.Color.rgb(216, 231, 232))
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            view.evaluateJavascript("setTimeout(function(){if(window.map){map.invalidateSize();}},300);", null)
+                        }
+                    }
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    loadDataWithBaseURL("https://www.openstreetmap.org", html, "text/html", "UTF-8", null)
+                }
+            },
+            update = { view ->
+                if (view.tag != html) {
+                    view.tag = html
+                    view.loadDataWithBaseURL("https://www.openstreetmap.org", html, "text/html", "UTF-8", null)
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(280.dp)
+        )
     }
 }
-
 @Composable
 private fun SettingsScreen(
     token: String, status: String?, testing: Boolean,
@@ -368,19 +388,19 @@ private object VesselApi {
     private const val API = "https://api.pelyr.com"
     private const val CACHE_MS = 60_000L
     private const val MIN_REQUEST_INTERVAL_MS = 35_000L
-    private val client = OkHttpClient.Builder().callTimeout(java.time.Duration.ofSeconds(30)).build()
+    private val client = OkHttpClient.Builder().callTimeout(Duration.ofSeconds(30)).build()
     private val cache = mutableMapOf<String, Pair<Long, VesselData>>()
     private var lastRequestAt = 0L
     private var sourcesFetchedAt = 0L
     private var sourceAttributions: Map<String, String> = emptyMap()
-    private var activeTokenForSources: String = ""
+    private var activeTokenForSources = ""
 
     @Synchronized
     private fun search(token: String, imo: String): JSONObject {
         val now = System.currentTimeMillis()
         val waitMs = MIN_REQUEST_INTERVAL_MS - (now - lastRequestAt)
         if (waitMs > 0) {
-            throw IllegalStateException("Pelyr free-tier limit: please wait ${(waitMs + 999) / 1000} seconds before the next AIS request.")
+            throw IllegalStateException("Pelyr free-tier limit: please wait \${(waitMs + 999) / 1000} seconds before the next AIS request.")
         }
         lastRequestAt = now
         val url = okhttp3.HttpUrl.Builder().scheme("https").host("api.pelyr.com")
@@ -394,23 +414,19 @@ private object VesselApi {
                 403 -> "Pelyr denied this request. Check that your key has HTTPS access and that the endpoint is included in your plan."
                 404 -> "No AIS data was found for this vessel."
                 429 -> "Pelyr rate limit reached. Wait before refreshing."
-                else -> "Pelyr returned HTTP ${response.code}: ${body.take(160)}"
+                else -> "Pelyr returned HTTP \${response.code}: \${body.take(160)}"
             })
             return JSONObject(body)
         }
     }
 
-    fun testToken(token: String, imo: String) {
-        fetch(token, imo)
-    }
+    fun testToken(token: String, imo: String) { fetch(token, imo) }
 
     @Synchronized
     fun fetch(token: String, imo: String): VesselData {
         val cacheKey = token.trim().hashCode().toString() + ":" + imo
         val now = System.currentTimeMillis()
-        cache[cacheKey]?.let { (savedAt, value) ->
-            if (now - savedAt < CACHE_MS) return value
-        }
+        cache[cacheKey]?.let { (savedAt, value) -> if (now - savedAt < CACHE_MS) return value }
         activeTokenForSources = token.trim()
         val root = search(token, imo)
         val results = root.optJSONArray("results")
@@ -426,33 +442,40 @@ private object VesselApi {
         val lat = position?.let { number(it, "lat") }
         val lon = position?.let { number(it, "lon") }
         val name = registry.optString("name").takeIf { it.isNotBlank() && it != "null" }
-            ?: static.optString("name").takeIf { it.isNotBlank() && it != "null" }
-            ?: "Unknown vessel"
+            ?: static.optString("name").takeIf { it.isNotBlank() && it != "null" } ?: "Unknown vessel"
         val typeCode = registry.optInt("type", static.optInt("type", -1))
         val type = when (typeCode) {
             30 -> "Fishing"
-            70, 71, 72, 73, 74, 75, 76, 77, 78, 79 -> "Cargo"
-            60, 61, 62, 63, 64, 65, 66, 67, 68, 69 -> "Passenger"
-            80, 81, 82, 83, 84, 85, 86, 87, 88, 89 -> "Tanker"
+            in 70..79 -> "Cargo"
+            in 60..69 -> "Passenger"
+            in 80..89 -> "Tanker"
             else -> if (typeCode >= 0) "Vessel (type $typeCode)" else "Vessel"
         }
         val destination = static.optString("dest").takeIf { it.isNotBlank() && it != "null" }
         val eta = static.optString("eta").takeIf { it.isNotBlank() && it != "null" }
         val positionTime = position?.optString("ts")?.takeIf { it.isNotBlank() && it != "null" }
+        val licenseIds = listOfNotNull(position?.optString("license"), static.optString("license"), registry.optString("license"))
+            .filter { it.isNotBlank() && it != "null" }
         val data = VesselData(
             name, registry.optString("imo").takeIf { it.isNotBlank() && it != "null" } ?: imo,
             type, lat, lon, position?.let { number(it, "sog") }, destination, eta,
-            positionTime, shipImage(name), null, null, reversePlace(lat, lon), resolveAttribution(listOfNotNull(position?.optString("license"), static.optString("license"), registry.optString("license")).filter { it.isNotBlank() && it != "null" })
+            positionTime, shipImage(name, imo), null, null, reversePlace(lat, lon), resolveAttribution(licenseIds)
         )
-        cache[    @Synchronized
+        cache[cacheKey] = now to data
+        return data
+    }
+
+    private fun number(o: JSONObject, key: String): Double? =
+        if (o.isNull(key)) null else o.optString(key).toDoubleOrNull()
+
+    @Synchronized
     private fun resolveAttribution(licenseIds: List<String>): String? {
         if (licenseIds.isEmpty()) return null
         val now = System.currentTimeMillis()
         if (sourceAttributions.isEmpty() || now - sourcesFetchedAt > 24L * 60L * 60L * 1000L) {
             runCatching {
                 val request = Request.Builder().url("$API/v1/sources")
-                    .header("Authorization", "Bearer " + activeTokenForSources)
-                    .header("Accept", "application/json").get().build()
+                    .header("Authorization", "Bearer $activeTokenForSources").header("Accept", "application/json").get().build()
                 client.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
                         val array = JSONObject(response.body?.string().orEmpty()).optJSONArray("sources") ?: JSONArray()
@@ -468,31 +491,39 @@ private object VesselApi {
                 }
             }
         }
-        val lines = licenseIds.distinct().mapNotNull { sourceAttributions[it] }.distinct()
-        return lines.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+        return licenseIds.distinct().mapNotNull { sourceAttributions[it] }.distinct()
+            .takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
 
-cacheKey] = now to data
-        return data
-    }
-
-    private fun number(o: JSONObject, key: String): Double? =
-        if (o.isNull(key)) null else o.optString(key).toDoubleOrNull()
-
-    private fun shipImage(name: String): String? = runCatching {
-        val url = okhttp3.HttpUrl.Builder().scheme("https").host("commons.wikimedia.org")
-            .addPathSegments("w/api.php").addQueryParameter("action", "query").addQueryParameter("generator", "search")
-            .addQueryParameter("gsrsearch", "\"$name\" ship").addQueryParameter("gsrnamespace", "6")
-            .addQueryParameter("gsrlimit", "1").addQueryParameter("prop", "imageinfo")
-            .addQueryParameter("iiprop", "url").addQueryParameter("iiurlwidth", "1200")
-            .addQueryParameter("format", "json").build()
-        val req = Request.Builder().url(url).header("User-Agent", "VesselPlotter/1.0").build()
-        client.newCall(req).execute().use { r ->
-            val pages = JSONObject(r.body?.string().orEmpty()).optJSONObject("query")?.optJSONObject("pages") ?: return null
-            val page = pages.keys().asSequence().mapNotNull { pages.optJSONObject(it) }.firstOrNull() ?: return null
-            val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: return null
-            info.optString("thumburl").takeIf { it.startsWith("https://") } ?: info.optString("url").takeIf { it.startsWith("https://") }
+    private fun shipImage(name: String, imo: String): String? = runCatching {
+        val queries = listOf("\\"$name\\" ship", "\\"$name\\" vessel", "$imo ship")
+        for (query in queries) {
+            val url = okhttp3.HttpUrl.Builder().scheme("https").host("commons.wikimedia.org").addPathSegments("w/api.php")
+                .addQueryParameter("action", "query").addQueryParameter("generator", "search")
+                .addQueryParameter("gsrsearch", query).addQueryParameter("gsrnamespace", "6")
+                .addQueryParameter("gsrlimit", "10").addQueryParameter("prop", "imageinfo")
+                .addQueryParameter("iiprop", "url").addQueryParameter("iiurlwidth", "1200")
+                .addQueryParameter("format", "json").build()
+            val req = Request.Builder().url(url)
+                .header("User-Agent", "VesselPlotter/1.0 (Android ship tracking app)").header("Accept", "application/json").build()
+            val found = client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val pages = JSONObject(response.body?.string().orEmpty()).optJSONObject("query")?.optJSONObject("pages")
+                    ?: return@use null
+                val candidates = pages.keys().asSequence().mapNotNull { pages.optJSONObject(it) }.mapNotNull { page ->
+                    val title = page.optString("title")
+                    val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: return@mapNotNull null
+                    val imageUrl = info.optString("thumburl").takeIf { it.startsWith("https://") }
+                        ?: info.optString("url").takeIf { it.startsWith("https://") } ?: return@mapNotNull null
+                    title to imageUrl
+                }.toList()
+                val unwanted = listOf("logo", "flag", "map", "icon", "symbol", "diagram", "coat of arms")
+                candidates.firstOrNull { (title, _) -> unwanted.none { title.contains(it, ignoreCase = true) } }?.second
+                    ?: candidates.firstOrNull()?.second
+            }
+            if (!found.isNullOrBlank()) return@runCatching found
         }
+        null
     }.getOrNull()
 
     private fun reversePlace(lat: Double?, lon: Double?): String? {
@@ -502,17 +533,17 @@ cacheKey] = now to data
                 .addQueryParameter("format", "jsonv2").addQueryParameter("lat", lat.toString())
                 .addQueryParameter("lon", lon.toString()).addQueryParameter("zoom", "5").build()
             val req = Request.Builder().url(url).header("User-Agent", "VesselPlotter/1.0").build()
-            client.newCall(req).execute().use { r ->
-                val root = JSONObject(r.body?.string().orEmpty())
-                val address = root.optJSONObject("address") ?: return null
-                listOf("island", "sea", "ocean", "state", "country").firstNotNullOfOrNull { k ->
-                    address.optString(k).takeIf { it.isNotBlank() && it != "null" }
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val root = JSONObject(response.body?.string().orEmpty())
+                val address = root.optJSONObject("address") ?: return@use null
+                listOf("island", "sea", "ocean", "state", "country").firstNotNullOfOrNull { key ->
+                    address.optString(key).takeIf { it.isNotBlank() && it != "null" }
                 } ?: root.optString("name").takeIf { it.isNotBlank() }
             }
         }.getOrNull()
     }
 }
-
 private fun parseAisTime(value: String): Instant = runCatching { Instant.parse(value) }.getOrElse {
     java.time.LocalDateTime.parse(value, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
         .atZone(ZoneId.of("UTC")).toInstant()
